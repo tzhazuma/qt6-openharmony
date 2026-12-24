@@ -4,7 +4,7 @@
 #
 # Two-stage build (standard Qt 6 cross compilation):
 #   stage 1: host build (x86_64 Linux) of qtbase Core+Gui and host tools (moc, rcc, qmake,
-#            qvkgen, qtpaths, cmake_autmo_cparser) installed into $HOST_PREFIX
+#            qvkgen, qtpaths, cmake_automoc_parser) installed into $HOST_PREFIX
 #   stage 2: cross build for aarch64-unknown-linux-ohos with -DQT_HOST_PATH=$HOST_PREFIX
 #
 # Usage:
@@ -15,7 +15,7 @@
 #   --src DIR            qtbase source dir (default: <work>/qtbase)
 #   --jobs N             Parallel build jobs (default: nproc)
 #   --stage NAME         fetch | host | cross | all (default: all)
-#   --reuse-src          Do not fetch/extract/apply patch if source dir exists
+#   --reuse-src          Do not re-fetch a missing source tree; reuse it if the patch is applied
 #   --enable-widgets     Also build QtWidgets in the cross build (default: off)
 #   --ccache PATH        ccache binary to use as compiler launcher (optional)
 #
@@ -24,7 +24,7 @@
 #   QT_SRC_TARBALL       Optional local qtbase 6.8.3 source tarball
 #   QT_SRC_URL           Optional source tarball URL (default: GitHub tag v6.8.3 archive)
 #   QT_SRC_SHA256        Optional expected sha256 of QT_SRC_URL
-#   CROSS_CONFIGURE_EXTRA  Extra flags appended to the cross configure command line
+#   CROSS_CONFIGURE_EXTRA  Extra CMake arguments appended after `--` in the cross configure
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -99,10 +99,28 @@ if [[ -n "$CCACHE_BIN" ]]; then
     echo "Using ccache: $CCACHE_BIN" >&2
 fi
 
+# Apply a patch to $SRC_DIR with git apply, isolated from any enclosing git work tree.
+# (In CI $WORK_DIR lives inside the checked-out repository; plain `git apply` would then
+# resolve patch paths relative to the enclosing repository root instead of qtbase.)
+git_apply_isolated() {
+    local extra=("$@")
+    (cd "$SRC_DIR" && GIT_CEILING_DIRECTORIES="$(dirname "$SRC_DIR")" \
+        git apply "${extra[@]}" "$PATCH_FILE")
+}
+
+patch_is_applied() {
+    [[ -f "$SRC_DIR/src/plugins/platforms/ohos/qohosintegration.cpp" \
+        && -f "$SRC_DIR/mkspecs/linux-ohos-clang/qmake.conf" ]]
+}
+
 fetch_src() {
-    if [[ $REUSE_SRC -eq 1 && -f "$SRC_DIR/.tag" && -f "$SRC_DIR/src/plugins/platforms/ohos/qohosintegration.cpp" ]]; then
-        log "Reusing patched source at $SRC_DIR"
+    if [[ -f "$SRC_DIR/.tag" ]] && patch_is_applied; then
+        log "Source already prepared (qtbase $(cat "$SRC_DIR/.tag") + OHOS patch) at $SRC_DIR"
         return
+    fi
+    if [[ $REUSE_SRC -eq 1 && ! -f "$SRC_DIR/.tag" ]]; then
+        echo "--reuse-src given but no qtbase source found at $SRC_DIR" >&2
+        exit 1
     fi
 
     if [[ ! -f "$SRC_DIR/.tag" ]]; then
@@ -142,25 +160,26 @@ fetch_src() {
         echo "qtbase source commit/tag: $(cat "$SRC_DIR/.tag" 2>/dev/null || echo unknown)" >&2
     fi
 
-    log "Applying patch $PATCH_FILE"
-    if [[ -f "$SRC_DIR/src/plugins/platforms/ohos/qohosintegration.cpp" && ! -d "$SRC_DIR/.git" ]]; then
-        echo "patch appears to be already applied" >&2
+    if patch_is_applied; then
+        echo "OHOS patch already applied in $SRC_DIR" >&2
         return
     fi
-    if ! git -C "$SRC_DIR" apply --check "$PATCH_FILE" 2>/dev/null; then
-        # Try plain apply (non-git tree) or check already-applied
-        if (cd "$SRC_DIR" && git apply --check "$PATCH_FILE"); then
-            (cd "$SRC_DIR" && git apply "$PATCH_FILE")
-        elif command -v patch >/dev/null 2>&1; then
-            (cd "$SRC_DIR" && patch -p1 --forward < "$PATCH_FILE")
-        else
-            echo "failed to apply patch" >&2
-            exit 1
-        fi
+
+    log "Applying patch $PATCH_FILE"
+    if git_apply_isolated --check >/dev/null 2>&1; then
+        git_apply_isolated
+    elif command -v patch >/dev/null 2>&1; then
+        log "git apply --check failed; falling back to patch -p1"
+        (cd "$SRC_DIR" && patch -p1 --forward --batch < "$PATCH_FILE")
     else
-        git -C "$SRC_DIR" apply "$PATCH_FILE"
+        echo "ERROR: could not apply $PATCH_FILE to $SRC_DIR" >&2
+        exit 1
     fi
-    echo "Patch applied." >&2
+    if ! patch_is_applied; then
+        echo "ERROR: patch application did not produce expected files in $SRC_DIR" >&2
+        exit 1
+    fi
+    echo "Patch applied and verified." >&2
 }
 
 configure_host() {
@@ -179,7 +198,7 @@ configure_host() {
             -no-feature-fontconfig -no-feature-glib \
             -nomake examples -nomake tests \
             -- "${LAUNCHER_ARGS[@]}"
-        # Build and install (installs Qt6Core/Qt6Gui + host tools: moc, rcc, qmake,
+        # Build and install: installs Qt6Core/Qt6Gui and the host tools (moc, rcc, qmake,
         # qvkgen, qtpaths, cmake_automoc_parser -> Qt6CoreTools/Qt6GuiTools cmake packages)
         cmake --build . --parallel "$JOBS"
         cmake --install .
