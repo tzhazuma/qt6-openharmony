@@ -246,6 +246,15 @@ HAP is not signed for them and will not install on retail NEXT devices.
   - NEEDED closure: **0** unpackaged non-system `DT_NEEDED` entries; `scripts/verify_ohos_artifacts.py`
     reports **0** unresolvable non-weak undefined symbols for all four Qt/demo libraries and
     0 glibc-only symbols; `libc++_shared.so` is byte-identical to the stock NDK STL.
+- **CI reproducibility**: workflow run [51638762997](https://github.com/tzhazuma/qt6-openharmony/actions/runs/51638762997)
+  (`.github/workflows/build-qt-hap-demo.yml`, `workflow_dispatch`, all steps green) downloaded
+  the prebuilt Qt runtime + dev headers, set up the public OpenHarmony 5.0.0 SDK, rebuilt
+  `libqtdemo.so` with the NDK clang, repackaged with `hvigorw assembleHap`, signed offline and
+  ran `scripts/verify_demo_hap.py` on a clean `ubuntu-latest` runner (CI-built HAP:
+  16,383,548 bytes, sha256 `012f1bfca6d442464a5bbc54c0517ebba29c346f0d354f0185f855c3798dfdb0`,
+  verification PASS; uploaded as workflow artifact). The size/hash differ from the released
+  asset only through zip/ArkTS packaging metadata; the released HAP was built from the same
+  `demo-app/` sources at commit `3e2e4f8`.
 - **Not tested on a physical device or emulator.** The XComponent surface hand-off, QPA
   raster flush, event pumping and touch routing have been compile/link/package-verified
   only; runtime behaviour on an OpenHarmony/HarmonyOS device has not been observed.
