@@ -1,0 +1,141 @@
+name: Build qtbase 6.8.3 for OpenHarmony (aarch64)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'patches/**'
+      - 'src/ohos-qpa/**'
+      - 'toolchains/**'
+      - 'scripts/**'
+      - 'tests/smoke/**'
+      - '.github/workflows/build-qtbase-ohos.yml'
+  pull_request:
+    paths:
+      - 'patches/**'
+      - 'src/ohos-qpa/**'
+      - 'toolchains/**'
+      - 'scripts/**'
+      - 'tests/smoke/**'
+      - '.github/workflows/build-qtbase-ohos.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WORK_DIR: ${{ github.workspace }}/.work
+  OHOS_SDK_ROOT: ${{ github.workspace }}/.ohos-sdk
+  OHOS_NDK_ROOT: ${{ github.workspace }}/.ohos-sdk/native
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  # qtbase v6.8.3: annotated tag 4606ef4436469d631d8f15f5a312c9af206ecc43,
+  # commit c07c2d5a527a644d36e7853d55132ae38921682f.
+  # Official tarball qtbase-everywhere-src-6.8.3.tar.xz has md5 540e9665dbfd9a2cf98e6e4b4aa4bb98.
+  QT_SRC_URL: https://github.com/qt/qtbase/archive/refs/tags/v6.8.3.tar.gz
+  QT_SRC_SHA256: cea5c8f2c20d9cbd684f8a402721e63b87a2886e906f6ec7e0f7e1ff69c83206
+
+jobs:
+  cross-build:
+    name: Cross-build libQt6Core / libQt6Gui / libqohos (aarch64-unknown-linux-ohos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build ccache curl ca-certificates xz-utils unzip tar python3 pkg-config file binutils
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-qt683-ohos-${{ hashFiles('patches/qtbase-6.8.3-ohos.patch', 'toolchains/ohos-aarch64-toolchain.cmake', 'scripts/build-qtbase-ohos.sh') }}
+          restore-keys: |
+            ccache-qt683-ohos-
+
+      - name: Cache OpenHarmony 5.0.0 native SDK
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OHOS_SDK_ROOT }}/native
+          key: ohos-sdk-native-5.0.0.71-nat-v1
+
+      - name: Setup OpenHarmony 5.0.0 SDK (native component)
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/setup_ohos_sdk.py --root "$OHOS_SDK_ROOT" --workers 12
+          rm -rf "$OHOS_SDK_ROOT/downloads" "$OHOS_SDK_ROOT/pkg" "$OHOS_SDK_ROOT/unpack-native"
+
+      - name: Verify OHOS NDK toolchain
+        run: |
+          ls -la "$OHOS_NDK_ROOT/llvm/bin" | grep -E "aarch64-unknown-linux-ohos-clang|llvm-ar|llvm-nm"
+          "$OHOS_NDK_ROOT/llvm/bin/aarch64-unknown-linux-ohos-clang" --version
+          ls "$OHOS_NDK_ROOT/sysroot/usr/include/EGL" "$OHOS_NDK_ROOT/sysroot/usr/include/ace/xcomponent"
+
+      - name: Fetch qtbase 6.8.3 and apply OHOS patch
+        run: |
+          mkdir -p "$WORK_DIR"
+          scripts/build-qtbase-ohos.sh --work "$WORK_DIR" --stage fetch
+          echo "SOURCE_TAG=$(cat "$WORK_DIR/qtbase/.tag")"
+          sha256sum "$WORK_DIR/src-cache/qtbase-v6.8.3.tar.gz"
+
+      - name: Stage 1 - build host Qt 6.8.3 (Core + Gui + host tools)
+        run: |
+          scripts/build-qtbase-ohos.sh --work "$WORK_DIR" --stage host --reuse-src \
+            --jobs "$(nproc)" --ccache "$(command -v ccache)"
+
+      - name: Stage 2 - cross-build qtbase 6.8.3 for aarch64-unknown-linux-ohos
+        run: |
+          scripts/build-qtbase-ohos.sh --work "$WORK_DIR" --stage cross --reuse-src \
+            --jobs "$(nproc)" --ccache "$(command -v ccache)"
+
+      - name: List built artifacts
+        run: |
+          ls -la "$WORK_DIR/ohos/lib/" | grep -E "libQt6(Core|Gui)"
+          ls -la "$WORK_DIR/ohos/plugins/platforms/" || true
+
+      - name: Compile and link smoke test against installed Qt
+        run: |
+          cmake -S tests/smoke -B "$WORK_DIR/smoke-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/toolchains/ohos-aarch64-toolchain.cmake" \
+            -DCMAKE_PREFIX_PATH="$WORK_DIR/ohos" \
+            -DQT_HOST_PATH="$WORK_DIR/host" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$WORK_DIR/smoke-build"
+          file "$WORK_DIR/smoke-build/smoke" 2>/dev/null || true
+
+      - name: Audit ELF artifacts (AArch64 / NEEDED / undefined symbols)
+        run: |
+          python3 scripts/verify_ohos_artifacts.py --ndk "$OHOS_NDK_ROOT" \
+            --artifacts "$WORK_DIR/ohos/lib/libQt6Core.so" \
+                        "$WORK_DIR/ohos/lib/libQt6Gui.so" \
+                        "$WORK_DIR/ohos/plugins/platforms/libqohos.so" \
+                        "$WORK_DIR/smoke-build/smoke" \
+            --report "$WORK_DIR/elf-audit.md"
+          cat "$WORK_DIR/elf-audit.md"
+
+      - name: Package build outputs
+        run: |
+          mkdir -p "$WORK_DIR/dist"
+          tar -czf "$WORK_DIR/dist/qtbase-6.8.3-ohos-aarch64.tar.gz" -C "$WORK_DIR/ohos" \
+            lib/libQt6Core.so.6.8.3 lib/libQt6Gui.so.6.8.3 plugins/platforms/libqohos.so
+          cp "$WORK_DIR/elf-audit.md" "$WORK_DIR/dist/"
+          tar -czf "$WORK_DIR/dist/qt683-cmake-configure-cache.tar.gz" -C "$WORK_DIR/build-cross" \
+            CMakeCache.txt CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+          (cd "$WORK_DIR/dist" && sha256sum qtbase-6.8.3-ohos-aarch64.tar.gz elf-audit.md > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -la)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qtbase-6.8.3-ohos-aarch64
+          path: |
+            .work/dist/*
+            .work/elf-audit.md
+          if-no-files-found: error
+          retention-days: 30
