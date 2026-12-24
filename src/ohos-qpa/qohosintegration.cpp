@@ -75,7 +75,7 @@ QOhosIntegration *QOhosIntegration::instance()
 
 const QLoggingCategory &QOhosIntegration::loggingCategory()
 {
-    return lcQpaOhos;
+    return lcQpaOhos();
 }
 
 void QOhosIntegration::parseParameters(const QStringList &paramList)

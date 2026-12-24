@@ -6,6 +6,8 @@
 
 #include <qpa/qplatforminputcontext.h>
 
+#include <QtCore/QRectF>
+
 QT_BEGIN_NAMESPACE
 
 // Input context stub for the OHOS QPA plugin. It notifies focus/state changes so that a

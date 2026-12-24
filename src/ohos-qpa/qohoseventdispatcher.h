@@ -6,7 +6,6 @@
 
 #include <QtGui/private/qunixeventdispatcher_qpa_p.h>
 #include <QtCore/QList>
-#include <QtCore/QPointer>
 
 #include <native_vsync/native_vsync.h>
 
@@ -31,9 +30,7 @@ public:
 
     // Schedules a vsync-synchronised update request for @p window.
     void requestUpdate(QOhosWindow *window);
-
-    // Exposed for QOhosIntegration (used by queryKeyboardModifiers() etc. via dispatcher).
-    QEventLoop::ProcessEventsFlags flags() const { return m_processFlags; }
+    void removeUpdate(QOhosWindow *window);
 
 private Q_SLOTS:
     void processFrame();
@@ -44,9 +41,7 @@ private:
 
     OH_NativeVSync *m_vsync = nullptr;
     bool m_frameRequested = false;
-    bool m_framePending = false;
-    QEventLoop::ProcessEventsFlags m_processFlags;
-    QList<QPointer<QOhosWindow>> m_pendingUpdates;
+    QList<QOhosWindow *> m_pendingUpdates;
 };
 
 QT_END_NAMESPACE

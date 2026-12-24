@@ -150,6 +150,86 @@ index 0cbcef27..fdd8a1e4 100644
  #elif defined(__linux__) || defined(__linux)
  #  define Q_OS_LINUX
  #elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__FreeBSD_kernel__)
+diff --git a/src/corelib/io/qprocess_unix.cpp b/src/corelib/io/qprocess_unix.cpp
+index 8be50e6a..de4bf561 100644
+--- a/src/corelib/io/qprocess_unix.cpp
++++ b/src/corelib/io/qprocess_unix.cpp
+@@ -110,7 +110,7 @@ namespace QtVforkSafe {
+ //
+ // All other functions called in the child side are vfork-safe, provided that
+ // PThread cancellation is disabled and Unix signals are blocked.
+-#if defined(__MUSL__)
++#if defined(__MUSL__) && !defined(Q_OS_OHOS)
+ #  define LIBC_PREFIX   __libc_
+ #elif defined(Q_OS_FREEBSD)
+ // will cause QtCore to link to ELF version "FBSDprivate_1.0"
+@@ -342,7 +342,7 @@ private:
+         Q_UNREACHABLE_RETURN(-1);
+     }
+ 
+-#if defined(PTHREAD_CANCEL_DISABLE)
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_OHOS)
+     int oldstate = PTHREAD_CANCEL_DISABLE;
+     void disableThreadCancellations() noexcept
+     {
+diff --git a/src/corelib/thread/qthread_unix.cpp b/src/corelib/thread/qthread_unix.cpp
+index 0db9bb53..6a3a1e68 100644
+--- a/src/corelib/thread/qthread_unix.cpp
++++ b/src/corelib/thread/qthread_unix.cpp
+@@ -326,7 +326,7 @@ void terminate_on_exception(T &&t)
+ 
+ void *QThreadPrivate::start(void *arg)
+ {
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_OHOS)
+     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+     QThread *thr = reinterpret_cast<QThread *>(arg);
+@@ -368,7 +368,7 @@ void *QThreadPrivate::start(void *arg)
+ #endif
+ 
+         emit thr->started(QThread::QPrivateSignal());
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_OHOS)
+         pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, nullptr);
+         pthread_testcancel();
+ #endif
+@@ -390,7 +390,7 @@ void QThreadPrivate::finish()
+         // Disable cancellation; we're already in the finishing touches of this
+         // thread, and we don't want cleanup to be disturbed by
+         // abi::__forced_unwind being thrown from all kinds of functions.
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_OHOS)
+         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+ 
+@@ -417,7 +417,7 @@ void QThreadPrivate::cleanup()
+ 
+         // Disable cancellation again: we did it above, but some user code
+         // running between finish() and cleanup() may have turned them back on.
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_OHOS)
+         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+ 
+@@ -811,7 +811,7 @@ void QThread::start(Priority priority)
+ 
+ void QThread::terminate()
+ {
+-#if !defined(Q_OS_ANDROID)
++#if !defined(Q_OS_ANDROID) && !defined(Q_OS_OHOS)
+     Q_D(QThread);
+     QMutexLocker locker(&d->mutex);
+ 
+@@ -878,7 +878,7 @@ void QThread::setTerminationEnabled(bool enabled)
+                "Current thread was not started with QThread.");
+ 
+     Q_UNUSED(thr);
+-#if defined(Q_OS_ANDROID)
++#if defined(Q_OS_ANDROID) || defined(Q_OS_OHOS)
+     Q_UNUSED(enabled);
+ #else
+     pthread_setcancelstate(enabled ? PTHREAD_CANCEL_ENABLE : PTHREAD_CANCEL_DISABLE, nullptr);
 diff --git a/src/gui/CMakeLists.txt b/src/gui/CMakeLists.txt
 index 2cc72625..88282aa1 100644
 --- a/src/gui/CMakeLists.txt
@@ -301,10 +381,10 @@ index 00000000..e1f21e47
 +}
 diff --git a/src/plugins/platforms/ohos/qohosbackingstore.cpp b/src/plugins/platforms/ohos/qohosbackingstore.cpp
 new file mode 100755
-index 00000000..2d282def
+index 00000000..8d85037d
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohosbackingstore.cpp
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -359,10 +439,11 @@ index 00000000..2d282def
 +
 +bool QOhosBackingStore::scroll(const QRegion &area, int dx, int dy)
 +{
-+    if (m_image.isNull() || area.isEmpty())
-+        return false;
-+    m_image.scroll(dx, dy);
-+    return true;
++    Q_UNUSED(area);
++    Q_UNUSED(dx);
++    Q_UNUSED(dy);
++    // No accelerated scroll: report failure so that Qt repaints the exposed region.
++    return false;
 +}
 +
 +QT_END_NAMESPACE
@@ -557,10 +638,10 @@ index 00000000..731cd256
 +#endif // QOHOSEGLCONTEXT_H
 diff --git a/src/plugins/platforms/ohos/qohoseventdispatcher.cpp b/src/plugins/platforms/ohos/qohoseventdispatcher.cpp
 new file mode 100755
-index 00000000..1ef7c253
+index 00000000..9571771a
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohoseventdispatcher.cpp
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,110 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -609,7 +690,6 @@ index 00000000..1ef7c253
 +
 +bool QOhosEventDispatcher::processEvents(QEventLoop::ProcessEventsFlags flags)
 +{
-+    m_processFlags = flags;
 +    return QUnixEventDispatcherQPA::processEvents(flags);
 +}
 +
@@ -619,7 +699,7 @@ index 00000000..1ef7c253
 +        return;
 +
 +    if (!m_vsync) {
-+        // No vsync service available: fall back to the generic QPA timer.
++        // No vsync service available: fall back to a queued delivery on the Qt event loop.
 +        QMetaObject::invokeMethod(window->window(), [window]() {
 +            if (window->hasPendingUpdateRequest())
 +                window->deliverUpdateRequest();
@@ -630,6 +710,11 @@ index 00000000..1ef7c253
 +    if (!m_pendingUpdates.contains(window))
 +        m_pendingUpdates.append(window);
 +    ensureFrameRequested();
++}
++
++void QOhosEventDispatcher::removeUpdate(QOhosWindow *window)
++{
++    m_pendingUpdates.removeAll(window);
 +}
 +
 +void QOhosEventDispatcher::ensureFrameRequested()
@@ -654,11 +739,10 @@ index 00000000..1ef7c253
 +void QOhosEventDispatcher::processFrame()
 +{
 +    m_frameRequested = false;
-+    m_framePending = false;
 +
-+    const auto pending = m_pendingUpdates;
++    const QList<QOhosWindow *> pending = m_pendingUpdates;
 +    m_pendingUpdates.clear();
-+    for (const QPointer<QOhosWindow> &window : pending) {
++    for (QOhosWindow *window : pending) {
 +        if (window)
 +            window->deliverPendingUpdate();
 +    }
@@ -670,10 +754,10 @@ index 00000000..1ef7c253
 +QT_END_NAMESPACE
 diff --git a/src/plugins/platforms/ohos/qohoseventdispatcher.h b/src/plugins/platforms/ohos/qohoseventdispatcher.h
 new file mode 100755
-index 00000000..7cd636ba
+index 00000000..e11fe354
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohoseventdispatcher.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,49 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -682,7 +766,6 @@ index 00000000..7cd636ba
 +
 +#include <QtGui/private/qunixeventdispatcher_qpa_p.h>
 +#include <QtCore/QList>
-+#include <QtCore/QPointer>
 +
 +#include <native_vsync/native_vsync.h>
 +
@@ -707,9 +790,7 @@ index 00000000..7cd636ba
 +
 +    // Schedules a vsync-synchronised update request for @p window.
 +    void requestUpdate(QOhosWindow *window);
-+
-+    // Exposed for QOhosIntegration (used by queryKeyboardModifiers() etc. via dispatcher).
-+    QEventLoop::ProcessEventsFlags flags() const { return m_processFlags; }
++    void removeUpdate(QOhosWindow *window);
 +
 +private Q_SLOTS:
 +    void processFrame();
@@ -720,9 +801,7 @@ index 00000000..7cd636ba
 +
 +    OH_NativeVSync *m_vsync = nullptr;
 +    bool m_frameRequested = false;
-+    bool m_framePending = false;
-+    QEventLoop::ProcessEventsFlags m_processFlags;
-+    QList<QPointer<QOhosWindow>> m_pendingUpdates;
++    QList<QOhosWindow *> m_pendingUpdates;
 +};
 +
 +QT_END_NAMESPACE
@@ -856,10 +935,10 @@ index 00000000..26b41521
 +QT_END_NAMESPACE
 diff --git a/src/plugins/platforms/ohos/qohosinputcontext.h b/src/plugins/platforms/ohos/qohosinputcontext.h
 new file mode 100755
-index 00000000..00e2c8e4
+index 00000000..89b9fd80
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohosinputcontext.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -867,6 +946,8 @@ index 00000000..00e2c8e4
 +#define QOHOSINPUTCONTEXT_H
 +
 +#include <qpa/qplatforminputcontext.h>
++
++#include <QtCore/QRectF>
 +
 +QT_BEGIN_NAMESPACE
 +
@@ -902,7 +983,7 @@ index 00000000..00e2c8e4
 +#endif // QOHOSINPUTCONTEXT_H
 diff --git a/src/plugins/platforms/ohos/qohosintegration.cpp b/src/plugins/platforms/ohos/qohosintegration.cpp
 new file mode 100755
-index 00000000..629686d3
+index 00000000..0c460c14
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohosintegration.cpp
 @@ -0,0 +1,551 @@
@@ -983,7 +1064,7 @@ index 00000000..629686d3
 +
 +const QLoggingCategory &QOhosIntegration::loggingCategory()
 +{
-+    return lcQpaOhos;
++    return lcQpaOhos();
 +}
 +
 +void QOhosIntegration::parseParameters(const QStringList &paramList)
@@ -2253,16 +2334,18 @@ index 00000000..5c3e1f6f
 +#endif // QOHOSSERVICES_H
 diff --git a/src/plugins/platforms/ohos/qohostheme.cpp b/src/plugins/platforms/ohos/qohostheme.cpp
 new file mode 100755
-index 00000000..c43b05f9
+index 00000000..eefe4c6c
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohostheme.cpp
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,105 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
 +#include "qohostheme.h"
 +
++#include <QtCore/QVariant>
 +#include <QtGui/QFontDatabase>
++#include <qpa/qplatformdialoghelper.h>
 +
 +QT_BEGIN_NAMESPACE
 +
@@ -2283,6 +2366,7 @@ index 00000000..c43b05f9
 +    m_fonts.insert(QPlatformTheme::SystemFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::FixedFont, m_fixedFont);
 +    m_fonts.insert(QPlatformTheme::SmallFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::MiniFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::TitleBarFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::MenuFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::MenuBarFont, m_systemFont);
@@ -2290,17 +2374,20 @@ index 00000000..c43b05f9
 +    m_fonts.insert(QPlatformTheme::MessageBoxFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::LabelFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::TipLabelFont, m_systemFont);
-+    m_fonts.insert(QPlatformTheme::ButtonFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::StatusBarFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::PushButtonFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::HeaderViewFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::ListViewFont, m_systemFont);
-+    m_fonts.insert(QPlatformTheme::ListBoxLabelFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::ListBoxFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::ComboMenuItemFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::ComboLineEditFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::CheckBoxFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::RadioButtonFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::ToolButtonFont, m_systemFont);
 +    m_fonts.insert(QPlatformTheme::ItemViewFont, m_systemFont);
-+    m_fonts.insert(QPlatformTheme::MenuBarFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::TabButtonFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::EditorFont, m_systemFont);
++    m_fonts.insert(QPlatformTheme::GroupBoxTitleFont, m_systemFont);
 +}
 +
 +QOhosTheme::~QOhosTheme() = default;
@@ -2317,8 +2404,6 @@ index 00000000..c43b05f9
 +    const auto it = m_fonts.constFind(int(type));
 +    if (it != m_fonts.constEnd())
 +        return &it.value();
-+    if (type == SystemFont)
-+        return &m_systemFont;
 +    return nullptr;
 +}
 +
@@ -2326,11 +2411,11 @@ index 00000000..c43b05f9
 +{
 +    switch (hint) {
 +    case QPlatformTheme::KeyboardScheme:
-+        return QVariant(int(QPlatformTheme::LinuxKeyboardScheme));
++        return QVariant(int(QPlatformTheme::X11KeyboardScheme));
 +    case QPlatformTheme::StyleNames:
 +        return QVariant(QStringList { QStringLiteral("Fusion") });
 +    case QPlatformTheme::DialogButtonBoxLayout:
-+        return QVariant(int(QPlatformTheme::KDEButtonLayout));
++        return QVariant(QPlatformDialogHelper::AndroidLayout);
 +    case QPlatformTheme::ShowShortcutsInContextMenus:
 +        return QVariant(true);
 +    case QPlatformTheme::ContextMenuOnMouseRelease:
@@ -2408,10 +2493,10 @@ index 00000000..104f3903
 +#endif // QOHOSTHEME_H
 diff --git a/src/plugins/platforms/ohos/qohoswindow.cpp b/src/plugins/platforms/ohos/qohoswindow.cpp
 new file mode 100755
-index 00000000..3aed83b2
+index 00000000..9db961f1
 --- /dev/null
 +++ b/src/plugins/platforms/ohos/qohoswindow.cpp
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,420 @@
 +// Copyright (C) 2026 tzhazuma
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -2443,6 +2528,8 @@ index 00000000..3aed83b2
 +QOhosWindow::~QOhosWindow()
 +{
 +    destroyEglSurfaces();
++    if (QOhosEventDispatcher *dispatcher = QOhosEventDispatcher::instance())
++        dispatcher->removeUpdate(this);
 +    if (QOhosIntegration *integration = QOhosIntegration::instance()) {
 +        if (integration->primaryWindow() == this)
 +            integration->clearPrimaryWindow(this);
@@ -2750,7 +2837,7 @@ index 00000000..3aed83b2
 +    }
 +    // The renderer is a synchronous CPU producer: wait for (and close) any acquire fence.
 +    if (fenceFd >= 0) {
-+        close(fenceFd);
++        ::close(fenceFd);
 +        fenceFd = -1;
 +    }
 +
@@ -2815,7 +2902,7 @@ index 00000000..3aed83b2
 +
 +    Region dirtyRegion{};
 +    dirtyRegion.rectNumber = 1;
-+    Rect dirtyRect{};
++    Region::Rect dirtyRect{};
 +    dirtyRect.x = bounds.x();
 +    dirtyRect.y = bounds.y();
 +    dirtyRect.w = uint32_t(bounds.width());

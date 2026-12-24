@@ -52,10 +52,11 @@ void QOhosBackingStore::resize(const QSize &size, const QRegion &staticContents)
 
 bool QOhosBackingStore::scroll(const QRegion &area, int dx, int dy)
 {
-    if (m_image.isNull() || area.isEmpty())
-        return false;
-    m_image.scroll(dx, dy);
-    return true;
+    Q_UNUSED(area);
+    Q_UNUSED(dx);
+    Q_UNUSED(dy);
+    // No accelerated scroll: report failure so that Qt repaints the exposed region.
+    return false;
 }
 
 QT_END_NAMESPACE

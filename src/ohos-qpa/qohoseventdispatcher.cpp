@@ -46,7 +46,6 @@ QOhosEventDispatcher *QOhosEventDispatcher::instance()
 
 bool QOhosEventDispatcher::processEvents(QEventLoop::ProcessEventsFlags flags)
 {
-    m_processFlags = flags;
     return QUnixEventDispatcherQPA::processEvents(flags);
 }
 
@@ -56,7 +55,7 @@ void QOhosEventDispatcher::requestUpdate(QOhosWindow *window)
         return;
 
     if (!m_vsync) {
-        // No vsync service available: fall back to the generic QPA timer.
+        // No vsync service available: fall back to a queued delivery on the Qt event loop.
         QMetaObject::invokeMethod(window->window(), [window]() {
             if (window->hasPendingUpdateRequest())
                 window->deliverUpdateRequest();
@@ -67,6 +66,11 @@ void QOhosEventDispatcher::requestUpdate(QOhosWindow *window)
     if (!m_pendingUpdates.contains(window))
         m_pendingUpdates.append(window);
     ensureFrameRequested();
+}
+
+void QOhosEventDispatcher::removeUpdate(QOhosWindow *window)
+{
+    m_pendingUpdates.removeAll(window);
 }
 
 void QOhosEventDispatcher::ensureFrameRequested()
@@ -91,11 +95,10 @@ void QOhosEventDispatcher::frameCallback(long long timestamp, void *data)
 void QOhosEventDispatcher::processFrame()
 {
     m_frameRequested = false;
-    m_framePending = false;
 
-    const auto pending = m_pendingUpdates;
+    const QList<QOhosWindow *> pending = m_pendingUpdates;
     m_pendingUpdates.clear();
-    for (const QPointer<QOhosWindow> &window : pending) {
+    for (QOhosWindow *window : pending) {
         if (window)
             window->deliverPendingUpdate();
     }

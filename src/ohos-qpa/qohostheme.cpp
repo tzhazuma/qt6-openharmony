@@ -3,7 +3,9 @@
 
 #include "qohostheme.h"
 
+#include <QtCore/QVariant>
 #include <QtGui/QFontDatabase>
+#include <qpa/qplatformdialoghelper.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -24,6 +26,7 @@ QOhosTheme::QOhosTheme()
     m_fonts.insert(QPlatformTheme::SystemFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::FixedFont, m_fixedFont);
     m_fonts.insert(QPlatformTheme::SmallFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::MiniFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::TitleBarFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::MenuFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::MenuBarFont, m_systemFont);
@@ -31,17 +34,20 @@ QOhosTheme::QOhosTheme()
     m_fonts.insert(QPlatformTheme::MessageBoxFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::LabelFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::TipLabelFont, m_systemFont);
-    m_fonts.insert(QPlatformTheme::ButtonFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::StatusBarFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::PushButtonFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::HeaderViewFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::ListViewFont, m_systemFont);
-    m_fonts.insert(QPlatformTheme::ListBoxLabelFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::ListBoxFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::ComboMenuItemFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::ComboLineEditFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::CheckBoxFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::RadioButtonFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::ToolButtonFont, m_systemFont);
     m_fonts.insert(QPlatformTheme::ItemViewFont, m_systemFont);
-    m_fonts.insert(QPlatformTheme::MenuBarFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::TabButtonFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::EditorFont, m_systemFont);
+    m_fonts.insert(QPlatformTheme::GroupBoxTitleFont, m_systemFont);
 }
 
 QOhosTheme::~QOhosTheme() = default;
@@ -58,8 +64,6 @@ const QFont *QOhosTheme::font(Font type) const
     const auto it = m_fonts.constFind(int(type));
     if (it != m_fonts.constEnd())
         return &it.value();
-    if (type == SystemFont)
-        return &m_systemFont;
     return nullptr;
 }
 
@@ -67,11 +71,11 @@ QVariant QOhosTheme::themeHint(ThemeHint hint) const
 {
     switch (hint) {
     case QPlatformTheme::KeyboardScheme:
-        return QVariant(int(QPlatformTheme::LinuxKeyboardScheme));
+        return QVariant(int(QPlatformTheme::X11KeyboardScheme));
     case QPlatformTheme::StyleNames:
         return QVariant(QStringList { QStringLiteral("Fusion") });
     case QPlatformTheme::DialogButtonBoxLayout:
-        return QVariant(int(QPlatformTheme::KDEButtonLayout));
+        return QVariant(QPlatformDialogHelper::AndroidLayout);
     case QPlatformTheme::ShowShortcutsInContextMenus:
         return QVariant(true);
     case QPlatformTheme::ContextMenuOnMouseRelease:

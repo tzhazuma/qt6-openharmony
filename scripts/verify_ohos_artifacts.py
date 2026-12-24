@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Audit cross-compiled OpenHarmony (aarch64-unknown-linux-ohos, musl) ELF artifacts.
 
-Checks, for every ELF shared object passed on the command line (or found in --artifacts dirs):
-  1. ELF header: ELF64, AArch64, DYN (shared object).
-  2. DT_NEEDED entries resolve against the OpenHarmony sysroot stub libraries or are
-     well-known runtime libraries (libc.so, libc++_shared.so, libm.so, ...).
-  3. Undefined dynamic symbols: flags glibc-only symbols (__isoc99_*, __pthread_*,
-     gnu_get_libc_version, dlmopen, ...) and symbols not exported by any OHOS sysroot
-     library or the runtime set.
-  4. Reports dynamic SONAME / size / sha256.
+Checks, for every ELF shared object / executable passed on the command line:
+  1. ELF header: ELF64, AArch64, DYN (shared object) or EXEC/DYN (executable).
+  2. DT_NEEDED entries resolve against
+       - the OpenHarmony sysroot stub libraries (libEGL.so, libnative_window.so, ...),
+       - well-known runtime libraries (libc.so, libc++_shared.so, libm.so, ...),
+       - or another artifact passed on the command line / Qt libraries (libQt6*.so.*).
+  3. Undefined dynamic symbols resolve against
+       - symbols exported by OHOS sysroot libraries (libc.so, ...),
+       - libc++_shared.so shipped in the OHOS NDK (bundled by the application),
+       - symbols exported by sibling artifacts (libQt6Core/libQt6Gui/libqohos/...),
+     and flags glibc-only symbols (__isoc99_*, __pthread_*, gnu_get_libc_version, dlmopen, ...).
+  4. Reports SONAME / size / sha256.
 
-Exits non-zero when a hard problem is found (wrong ELF machine, unresolved non-weak
-symbol, NEEDED missing from sysroot). Writes a markdown report when --report is given.
+Exits non-zero on hard problems (wrong ELF machine, unresolved non-weak symbol,
+NEEDED library missing). Writes a markdown report when --report is given.
 """
 import argparse
 import hashlib
@@ -62,12 +66,14 @@ GLIBC_ONLY_RE = [re.compile(p) for p in GLIBC_ONLY_PATTERNS]
 
 ALLOWED_RUNTIME_LIBS = {
     "libc.so", "libc++_shared.so", "libm.so", "libdl.so", "libpthread.so",
-    "librt.so", "libunwind.so", "libclang_rt.builtins-aarch64-android.so",
+    "librt.so", "libunwind.so", "libz.so",
 }
 
+QT_LIB_RE = re.compile(r"^(libQt6[A-Za-z0-9_]*\.so)(\.\d+)?$")
 
-def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+def run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
 
 
 def sha256_file(path):
@@ -78,90 +84,45 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build_sysroot_symbol_set(nm, sysroot_lib_dir: Path):
-    defined = set()
-    libs = sorted(sysroot_lib_dir.glob("*.so*"))
-    for lib in libs:
-        p = run([str(nm), "-D", "--defined-only", str(lib)])
-        if p.returncode != 0:
-            continue
-        for line in p.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 3 and parts[1] in ("T", "W", "D", "B", "R", "V", "i", "u"):
-                # nm output is: <addr> <type> <name>
-                defined.add(parts[2].split("@")[0])
-            elif len(parts) == 2 and parts[0] in ("T", "W", "D", "B", "R", "V"):
-                defined.add(parts[1].split("@")[0])
-    return defined
-
-
-def check_elf(readelf, nm, path: Path, sysroot_lib_dir: Path, defined_syms, have_sysroot_dep):
-    res = {
-        "path": str(path),
-        "size": path.stat().st_size,
-        "sha256": sha256_file(path),
-        "problems": [],
-        "needed": [],
-        "needed_missing": [],
-        "undefined_count": 0,
-        "undefined_missing": [],
-        "glibc_only": [],
-    }
-
-    hdr = run([str(readelf), "-h", str(path)])
-    res["header_ok"] = ("ELF64" in hdr.stdout and "AArch64" in hdr.stdout and "DYN" in hdr.stdout)
-    if not res["header_ok"]:
-        res["problems"].append("ELF header is not ELF64/AArch64/DYN")
-
-    dyn = run([str(readelf), "-d", str(path)])
-    soname = None
-    for line in dyn.stdout.splitlines():
-        m = re.search(r"\(SONAME\).*\[(.*)\]", line)
-        if m:
-            soname = m.group(1)
-        m = re.search(r"\(NEEDED\).*\[(.*)\]", line)
-        if m:
-            res["needed"].append(m.group(1))
-    res["soname"] = soname
-
-    for need in res["needed"]:
-        if need in ALLOWED_RUNTIME_LIBS:
-            continue
-        if have_sysroot_dep and (sysroot_lib_dir / need).exists():
-            continue
-        if need.startswith("libQt6"):
-            continue
-        res["needed_missing"].append(need)
-
-    und = run([str(nm), "-D", "--undefined-only", str(path)])
-    weak_syms = set()
-    undef = set()
-    for line in und.stdout.splitlines():
+def nm_dynamic_symbols(nm, path: Path, defined: bool):
+    """Return (symbols, weak_symbols) from llvm-nm -D --[un]defined-only."""
+    flag = "--defined-only" if defined else "--undefined-only"
+    p = run([str(nm), "-D", flag, str(path)])
+    syms, weak = set(), set()
+    if p.returncode != 0:
+        return syms, weak
+    for line in p.stdout.splitlines():
         parts = line.split()
         if not parts:
             continue
-        if len(parts) == 2 and parts[0] in ("w", "v"):
-            weak_syms.add(parts[1])
+        if len(parts) == 1:
+            # undefined: "                 U symbol" -> symbol is parts[0]
+            syms.add(parts[0].split("@")[0])
             continue
-        sym = parts[-1]
-        if parts[0] in ("U",):
-            undef.add(sym.split("@")[0])
-        elif parts[0] in ("w", "v"):
-            weak_syms.add(sym.split("@")[0])
-    res["undefined_count"] = len(undef)
-    for sym in sorted(undef):
-        if any(r.match(sym) for r in GLIBC_ONLY_RE):
-            res["glibc_only"].append(sym)
-        if have_sysroot_dep and sym not in defined_syms:
-            res["undefined_missing"].append(sym)
+        typ = parts[-2] if len(parts) >= 3 else parts[0]
+        name = parts[-1].split("@")[0]
+        if defined:
+            if typ in ("T", "W", "D", "B", "R", "V", "i", "u", "t", "d", "b", "r", "v"):
+                if typ in ("W", "V", "w", "v"):
+                    weak.add(name)
+                syms.add(name)
+        else:
+            if typ in ("w", "v"):
+                weak.add(name)
+            syms.add(name)
+    return syms, weak
 
-    if res["needed_missing"]:
-        res["problems"].append(f"NEEDED libraries missing from sysroot: {res['needed_missing']}")
-    if res["glibc_only"]:
-        res["problems"].append(f"glibc-only symbols present: {res['glibc_only']}")
-    if res["undefined_missing"]:
-        res["problems"].append(f"undefined non-weak symbols not in OHOS sysroot libs: {res['undefined_missing']}")
-    return res
+
+def find_libcxx_shared(ndk: Path):
+    candidates = [
+        ndk / "llvm" / "lib" / "aarch64-linux-ohos" / "c++" / "libc++_shared.so",
+        ndk / "llvm" / "lib" / "aarch64-linux-ohos" / "libc++_shared.so",
+        ndk / "sysroot" / "usr" / "lib" / "aarch64-linux-ohos" / "libc++_shared.so",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
 
 
 def main():
@@ -180,9 +141,24 @@ def main():
     nm = ndk / "llvm" / "bin" / "llvm-nm"
     sysroot_lib_dir = ndk / "sysroot" / "usr" / "lib" / "aarch64-linux-ohos"
 
-    have_sysroot_dep = sysroot_lib_dir.is_dir()
-    defined = build_sysroot_symbol_set(nm, sysroot_lib_dir) if have_sysroot_dep else set()
-    print(f"sysroot lib dir: {sysroot_lib_dir} ({len(list(sysroot_lib_dir.glob('*.so*')))} libs, {len(defined)} defined symbols)")
+    have_sysroot = sysroot_lib_dir.is_dir()
+    sysroot_syms = set()
+    sysroot_lib_names = set()
+    if have_sysroot:
+        libs = sorted(sysroot_lib_dir.glob("*.so*"))
+        sysroot_lib_names = {l.name for l in libs}
+        for lib in libs:
+            s, _ = nm_dynamic_symbols(nm, lib, defined=True)
+            sysroot_syms |= s
+        print(f"sysroot lib dir: {sysroot_lib_dir} ({len(libs)} libs, {len(sysroot_syms)} defined symbols)")
+
+    libcxx = find_libcxx_shared(ndk)
+    libcxx_syms = set()
+    if libcxx:
+        libcxx_syms, _ = nm_dynamic_symbols(nm, libcxx, defined=True)
+        print(f"libc++_shared.so: {libcxx} ({len(libcxx_syms)} defined symbols)")
+    else:
+        print("WARNING: libc++_shared.so not found in NDK; libc++ symbols will be reported missing")
 
     files = []
     for item in a.artifacts:
@@ -197,15 +173,109 @@ def main():
         print("No artifacts to check", file=sys.stderr)
         return 2
 
+    # First pass: collect headers, SONAMEs and defined symbols of all artifacts.
     results = []
-    failed = False
+    defs_by_soname = {}
     for f in files:
-        r = check_elf(readelf, nm, f, sysroot_lib_dir, defined, have_sysroot_dep)
-        results.append(r)
-        status = "OK" if not r["problems"] else "FAIL"
-        print(f"[{status}] {f.name}: soname={r['soname']} needed={r['needed']} undef={r['undefined_count']} "
-              f"glibc_only={len(r['glibc_only'])} missing={len(r['undefined_missing'])}")
-        for prob in r["problems"]:
+        hdr = run([str(readelf), "-h", str(f)])
+        dyn = run([str(readelf), "-d", str(f)])
+        etype = ""
+        m = re.search(r"Type:\s+(\S+)", hdr.stdout)
+        if m:
+            etype = m.group(1)
+        soname = f.name
+        for line in dyn.stdout.splitlines():
+            mm = re.search(r"\(SONAME\).*\[(.*)\]", line)
+            if mm:
+                soname = mm.group(1)
+        dsyms, _ = nm_dynamic_symbols(nm, f, defined=True)
+        defs_by_soname[soname] = dsyms
+        if f.name != soname:
+            defs_by_soname[f.name] = dsyms
+        results.append({"path": f, "etype": etype, "soname": soname, "header": hdr.stdout})
+
+    failed = False
+    for r in results:
+        f = r["path"]
+        hdr = r["header"]
+        dyn = run([str(readelf), "-d", str(f)])
+        needed = []
+        for line in dyn.stdout.splitlines():
+            mm = re.search(r"\(NEEDED\).*\[(.*)\]", line)
+            if mm:
+                needed.append(mm.group(1))
+
+        res = {
+            "path": str(f),
+            "name": f.name,
+            "size": f.stat().st_size,
+            "sha256": sha256_file(f),
+            "soname": r["soname"],
+            "etype": r["etype"],
+            "needed": needed,
+            "needed_missing": [],
+            "problems": [],
+            "glibc_only": [],
+            "undefined_missing": [],
+            "undefined_count": 0,
+            "undefined_from_qtsiblings": 0,
+            "undefined_from_libcxx": 0,
+        }
+
+        is_exe = "EXEC" in r["etype"]
+        header_ok = ("ELF64" in hdr and "AArch64" in hdr and ("DYN" in r["etype"] or is_exe))
+        res["header_ok"] = header_ok
+        if not header_ok:
+            res["problems"].append(f"unexpected ELF header/type: {r['etype']}")
+
+        for need in needed:
+            if need in ALLOWED_RUNTIME_LIBS:
+                continue
+            if have_sysroot and need in sysroot_lib_names:
+                continue
+            if need in defs_by_soname:          # sibling artifact (libQt6Core.so.6, ...)
+                continue
+            if QT_LIB_RE.match(need):           # Qt libraries not part of this artifact set
+                continue
+            res["needed_missing"].append(need)
+
+        undef, weak = nm_dynamic_symbols(nm, f, defined=False)
+        # Sibling defined symbols reachable through DT_NEEDED
+        sibling_syms = set()
+        for need in needed:
+            sibling_syms |= defs_by_soname.get(need, set())
+        own_syms = defs_by_soname.get(r["soname"], set())
+
+        res["undefined_count"] = len(undef)
+        for sym in sorted(undef):
+            if sym in sysroot_syms or sym in own_syms:
+                continue
+            if sym in sibling_syms:
+                res["undefined_from_qtsiblings"] += 1
+                continue
+            if sym in libcxx_syms:
+                res["undefined_from_libcxx"] += 1
+                continue
+            if any(rx.match(sym) for rx in GLIBC_ONLY_RE):
+                res["glibc_only"].append(sym)
+            if sym in weak:
+                continue  # weak undefined symbols may stay unresolved
+            res["undefined_missing"].append(sym)
+
+        if res["needed_missing"]:
+            res["problems"].append(f"NEEDED libraries missing: {res['needed_missing']}")
+        if res["glibc_only"]:
+            res["problems"].append(f"glibc-only symbols present: {res['glibc_only']}")
+        if res["undefined_missing"]:
+            res["problems"].append(f"unresolved non-weak undefined symbols: {res['undefined_missing']}")
+
+        results[results.index(r)] = res
+        status = "OK" if not res["problems"] else "FAIL"
+        print(f"[{status}] {f.name}: {r['etype']} soname={res['soname']} size={res['size']} "
+              f"needed={res['needed']} undef={res['undefined_count']} "
+              f"(from libc++={res['undefined_from_libcxx']}, from Qt siblings={res['undefined_from_qtsiblings']}) "
+              f"glibc_only={len(res['glibc_only'])} unresolved={len(res['undefined_missing'])}")
+        for prob in res["problems"]:
             failed = True
             print(f"    - {prob}")
 
@@ -213,21 +283,24 @@ def main():
         lines = ["# OpenHarmony ELF artifact audit", "",
                  f"- NDK: `{ndk}`",
                  f"- sysroot libs: `{sysroot_lib_dir}`",
-                 f"- sysroot defined dynamic symbols: {len(defined)}", "",
-                 "| File | Size | SONAME | NEEDED | Undefined | glibc-only | Missing | Result |",
-                 "|---|---|---|---|---|---|---|---|"]
+                 f"- sysroot defined dynamic symbols: {len(sysroot_syms)}",
+                 f"- libc++_shared.so: `{libcxx}` ({len(libcxx_syms)} defined dynamic symbols)", "",
+                 "| File | Type | Size | SONAME | NEEDED | Undefined | from libc++ | from Qt | glibc-only | unresolved | Result |",
+                 "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in results:
             res = "OK" if not r["problems"] else "FAIL"
-            lines.append(f"| `{Path(r['path']).name}` | {r['size']} | `{r['soname']}` | "
+            lines.append(f"| `{r['name']}` | {r['etype']} | {r['size']} | `{r['soname']}` | "
                          f"{', '.join('`'+n+'`' for n in r['needed'])} | {r['undefined_count']} | "
+                         f"{r['undefined_from_libcxx']} | {r['undefined_from_qtsiblings']} | "
                          f"{len(r['glibc_only'])} | {len(r['undefined_missing'])} | {res} |")
         lines.append("")
         for r in results:
-            lines.append(f"## `{Path(r['path']).name}`")
+            lines.append(f"## `{r['name']}`")
             lines.append("")
             lines.append(f"- sha256: `{r['sha256']}`")
+            lines.append(f"- ELF header OK (ELF64 / AArch64): {r['header_ok']}")
             lines.append(f"- GLIBC-only symbols: {r['glibc_only'] or 'none'}")
-            lines.append(f"- Undefined symbols not in OHOS sysroot libs: {r['undefined_missing'] or 'none'}")
+            lines.append(f"- Unresolved non-weak undefined symbols: {r['undefined_missing'] or 'none'}")
             lines.append("")
         Path(a.report).write_text("\n".join(lines), encoding="utf-8")
         print(f"Report written to {a.report}")

@@ -50,6 +50,20 @@ QT_SRC_SHA256="${QT_SRC_SHA256:-$DEFAULT_SRC_SHA256}"
 
 log() { printf '\n=== %s ===\n' "$*" >&2; }
 
+# Sanitize environment: WSL appends Windows PATH entries (/mnt/c/...) that make CMake's
+# find_package() search crawl through thousands of unrelated paths. Keep Linux entries only.
+CLEAN_PATH=""
+IFS=':' read -ra _qt_path_entries <<< "$PATH"
+for _entry in "${_qt_path_entries[@]}"; do
+    case "$_entry" in
+        /mnt/[a-zA-Z]*) continue ;;
+        "") continue ;;
+    esac
+    CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$_entry"
+done
+export PATH="$CLEAN_PATH"
+unset CMAKE_PREFIX_PATH CMAKE_INCLUDE_PATH CMAKE_LIBRARY_PATH CMAKE_FRAMEWORK_PATH 2>/dev/null || true
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --work) WORK_DIR="$2"; shift 2 ;;
@@ -190,8 +204,7 @@ configure_cross() {
             -prefix "$CROSS_PREFIX" \
             -release -opensource -confirm-license \
             -xplatform linux-ohos-clang \
-            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
-            -DQT_HOST_PATH="$HOST_PREFIX" \
+            -qt-host-path "$HOST_PREFIX" \
             -qpa ohos \
             -opengl es2 \
             -no-dbus -no-openssl \
@@ -203,7 +216,8 @@ configure_cross() {
             -no-feature-icu -no-feature-cups -no-feature-libinput \
             -no-feature-tslib -no-feature-mtdev \
             -nomake examples -nomake tests \
-            -- "${LAUNCHER_ARGS[@]}" ${CROSS_CONFIGURE_EXTRA:-}
+            -- -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+               "${LAUNCHER_ARGS[@]}" ${CROSS_CONFIGURE_EXTRA:-}
         cmake --build . --parallel "$JOBS"
         cmake --install .
     )

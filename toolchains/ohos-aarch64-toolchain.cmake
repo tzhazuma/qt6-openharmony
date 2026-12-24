@@ -56,7 +56,10 @@ set(CMAKE_FIND_ROOT_PATH "${OHOS_SYSROOT}")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+# PACKAGE search is also left open to CMAKE_PREFIX_PATH so that an installed cross-built Qt
+# (Qt6Config.cmake) can be found via -DCMAKE_PREFIX_PATH=<qt-install-prefix>; host tools are
+# always addressed explicitly through -DQT_HOST_PATH.
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
 
 # Signal to qtbase/cmake/QtPlatformSupport.cmake that this is an OHOS build. The compiler
 # target triple also contains "ohos"; this makes it explicit for CMake code that does not

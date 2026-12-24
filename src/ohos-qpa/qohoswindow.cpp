@@ -29,6 +29,8 @@ QOhosWindow::QOhosWindow(QWindow *window)
 QOhosWindow::~QOhosWindow()
 {
     destroyEglSurfaces();
+    if (QOhosEventDispatcher *dispatcher = QOhosEventDispatcher::instance())
+        dispatcher->removeUpdate(this);
     if (QOhosIntegration *integration = QOhosIntegration::instance()) {
         if (integration->primaryWindow() == this)
             integration->clearPrimaryWindow(this);
@@ -336,7 +338,7 @@ void QOhosWindow::flushRaster(const QImage &image, const QRegion &region, const 
     }
     // The renderer is a synchronous CPU producer: wait for (and close) any acquire fence.
     if (fenceFd >= 0) {
-        close(fenceFd);
+        ::close(fenceFd);
         fenceFd = -1;
     }
 
@@ -401,7 +403,7 @@ void QOhosWindow::flushRaster(const QImage &image, const QRegion &region, const 
 
     Region dirtyRegion{};
     dirtyRegion.rectNumber = 1;
-    Rect dirtyRect{};
+    Region::Rect dirtyRect{};
     dirtyRect.x = bounds.x();
     dirtyRect.y = bounds.y();
     dirtyRect.w = uint32_t(bounds.width());
