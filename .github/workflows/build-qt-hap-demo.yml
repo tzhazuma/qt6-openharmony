@@ -1,0 +1,134 @@
+name: Build Qt 6.8.3 OpenHarmony demo HAP (aarch64)
+
+# Rebuilds the Qt 6.8.3 `ohos` QPA demo HAP from source on a clean runner:
+#   - downloads the prebuilt Qt 6.8.3 Core/Gui + `ohos` QPA plugin (release
+#     qtbase-6.8.3-ohos-patches-v1) and the matching dev headers (release
+#     qt6.8.3-ohos-demo-hap-v1, asset qtbase-6.8.3-ohos-devheaders.tar.gz)
+#   - sets up the public OpenHarmony 5.0.0 SDK + command-line-tools (hvigorw)
+#   - cross-compiles demo-app/entry/src/main/cpp/napi_init.cpp -> libqtdemo.so (NDK clang)
+#   - runs `hvigorw assembleHap`, signs offline (scripts/ohos_sign.py), verifies the HAP
+#   - optionally (inputs.publish=true) uploads the rebuilt HAP + refreshed SHA256SUMS.txt
+#     to release qt6.8.3-ohos-demo-hap-v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload the CI-built HAP to release qt6.8.3-ohos-demo-hap-v1 (clobbers assets + SHA256SUMS.txt)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_RUNTIME_TAG: qtbase-6.8.3-ohos-patches-v1
+  QT_RUNTIME_ASSET: qtbase-6.8.3-ohos-aarch64.tar.gz
+  QT_RUNTIME_SHA256: 6411b7de813db1b2baea2ebdfa0f9aebce987b90521422e2b98825a22ff8aacd
+  DEMO_TAG: qt6.8.3-ohos-demo-hap-v1
+  DEVHEADERS_ASSET: qtbase-6.8.3-ohos-devheaders.tar.gz
+  DEVHEADERS_SHA256: e11acd59cb435809be00d6a92e9a57535560f47309c70a0d2cae784a52c25b77
+  HAP_ASSET: qt-6.8.3-qpa-ohos-arm64.hap
+
+jobs:
+  build-hap:
+    name: Build, sign and verify demo HAP (aarch64-unknown-linux-ohos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl ca-certificates unzip tar xz-utils python3 binutils file
+
+      - name: Setup Node.js (hvigor runtime)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup OpenHarmony 5.0.0 SDK + command-line-tools (hvigorw)
+        run: |
+          python3 scripts/setup_ohos_toolchain.py --root "$GITHUB_WORKSPACE/.work/toolchain" --workers 12
+          rm -rf .work/toolchain/downloads .work/toolchain/linux-packages .work/toolchain/clt-extract \
+                 .work/toolchain/ohos-sdk/downloads
+
+      - name: Verify OHOS toolchain
+        run: |
+          TC="$GITHUB_WORKSPACE/.work/toolchain"
+          ls -la "$TC/command-line-tools/bin/hvigorw" "$TC/ohos-sdk/12/toolchains/lib/hap-sign-tool.jar"
+          "$TC/ohos-sdk/12/native/llvm/bin/aarch64-unknown-linux-ohos-clang++" --version | head -2
+          java -version
+          node --version
+
+      - name: Fetch prebuilt Qt 6.8.3 OHOS runtime + dev headers
+        run: |
+          mkdir -p .work/qt-prefix .work/dl
+          curl -fL --retry 5 --retry-delay 5 -o ".work/dl/$QT_RUNTIME_ASSET" \
+            "https://github.com/${{ github.repository }}/releases/download/$QT_RUNTIME_TAG/$QT_RUNTIME_ASSET"
+          echo "$QT_RUNTIME_SHA256  .work/dl/$QT_RUNTIME_ASSET" | sha256sum -c -
+          tar -xzf ".work/dl/$QT_RUNTIME_ASSET" -C .work/qt-prefix
+          curl -fL --retry 5 --retry-delay 5 -o ".work/dl/$DEVHEADERS_ASSET" \
+            "https://github.com/${{ github.repository }}/releases/download/$DEMO_TAG/$DEVHEADERS_ASSET"
+          echo "$DEVHEADERS_SHA256  .work/dl/$DEVHEADERS_ASSET" | sha256sum -c -
+          tar -xzf ".work/dl/$DEVHEADERS_ASSET" -C .work/qt-prefix
+          ls -la .work/qt-prefix .work/qt-prefix/lib .work/qt-prefix/plugins/platforms
+          ls .work/qt-prefix/include/QtCore | head -5
+
+      - name: Cross-compile libqtdemo.so + hvigorw assembleHap + sign
+        run: |
+          TC="$GITHUB_WORKSPACE/.work/toolchain"
+          export QT_OHOS_PREFIX="$GITHUB_WORKSPACE/.work/qt-prefix"
+          export OHOS_SDK_ROOT="$TC/ohos-sdk"
+          export HVIGORW="$TC/command-line-tools/bin/hvigorw"
+          export HAP_SIGN_JAR="$TC/ohos-sdk/12/toolchains/lib/hap-sign-tool.jar"
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+          export OUT_HAP="$GITHUB_WORKSPACE/dist/$HAP_ASSET"
+          bash scripts/build_demo_hap.sh
+
+      - name: Verify HAP (signature, layout, ELF64/AArch64, NEEDED + symbol closure)
+        run: |
+          TC="$GITHUB_WORKSPACE/.work/toolchain"
+          export PATH="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")/bin:$PATH"
+          python3 scripts/verify_demo_hap.py \
+            --hap "dist/$HAP_ASSET" \
+            --ndk "$TC/ohos-sdk/12/native" \
+            --jar "$TC/ohos-sdk/12/toolchains/lib/hap-sign-tool.jar" \
+            --work "$GITHUB_WORKSPACE/.work/verify" \
+            --report "$GITHUB_WORKSPACE/.work/verify/verify-report.md"
+          cat .work/verify/verify-report.md
+
+      - name: Upload build outputs (workflow artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt6.8.3-ohos-demo-hap
+          path: |
+            dist/${{ env.HAP_ASSET }}
+            .work/verify/verify-report.md
+            .work/verify/elf-audit.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to release (workflow_dispatch publish=true only)
+        if: ${{ inputs.publish == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp ".work/dl/$DEVHEADERS_ASSET" dist/
+          (cd dist && sha256sum "$HAP_ASSET" "$DEVHEADERS_ASSET" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release view "$DEMO_TAG" -R "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$DEMO_TAG" \
+            "dist/$HAP_ASSET" "dist/$DEVHEADERS_ASSET" "dist/SHA256SUMS.txt" \
+            -R "$GITHUB_REPOSITORY" --clobber
+          gh release view "$DEMO_TAG" -R "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | {name, size, digest, state}'

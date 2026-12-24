@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Qt 6.8.3 OpenHarmony QPA demo module" },
+    { "name": "EntryAbility_desc", "value": "Qt 6.8.3 QPainter demo rendered into an ArkUI XComponent" },
+    { "name": "EntryAbility_label", "value": "Qt 6.8.3 Demo" }
+  ]
+}

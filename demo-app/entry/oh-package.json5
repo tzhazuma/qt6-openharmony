@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "6.8.3",
+  "description": "Qt 6.8.3 OpenHarmony demo entry module",
+  "main": "",
+  "author": "tzhazuma",
+  "license": "LGPL-3.0-only",
+  "dependencies": {}
+}

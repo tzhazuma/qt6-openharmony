@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "qt6-ohos-demo",
+  "version": "6.8.3",
+  "description": "Qt 6.8.3 running on OpenHarmony: QPA plugin (libqohos.so) rendering QPainter UI into an ArkUI XComponent via NAPI",
+  "main": "",
+  "author": "tzhazuma",
+  "license": "LGPL-3.0-only",
+  "dependencies": {}
+}

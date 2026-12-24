@@ -1,3 +1,13 @@
 .work/
 *.pyc
 __pycache__/
+demo-app/entry/build/
+demo-app/entry/.cxx/
+demo-app/entry/libs/
+demo-app/.hvigor/
+demo-app/oh_modules/
+demo-app/entry/oh_modules/
+demo-app/local.properties
+
+build/
+dist/

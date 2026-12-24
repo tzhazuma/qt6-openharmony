@@ -137,6 +137,119 @@ configure -prefix .work/ohos -release -opensource -confirm-license
   -nomake examples -nomake tests
 ```
 
+## Demo HAP: Qt 6.8.3 on the `ohos` QPA plugin
+
+Release: **<https://github.com/tzhazuma/qt6-openharmony/releases/tag/qt6.8.3-ohos-demo-hap-v1>**
+(`qt6.8.3-ohos-demo-hap-v1`, OpenHarmony 5.0.0 / API 12 stage-model HAP, bundle
+`org.qtproject.qt6.ohos.demo`, version 6.8.3 / 60803).
+
+| Release asset | Size (bytes) | SHA-256 |
+|---|---:|---|
+| `qt-6.8.3-qpa-ohos-arm64.hap` | 16,383,765 | `f8d5512631d0dd1c6e1694d6450c69099a9052b17ff6b49131333fb4767262e7` |
+| `qtbase-6.8.3-ohos-devheaders.tar.gz` | 2,041,857 | `e11acd59cb435809be00d6a92e9a57535560f47309c70a0d2cae784a52c25b77` |
+| `SHA256SUMS.txt` | 196 | `f03b63c0023bee471b436bb8997f9db7388421f757b6198c7ac3851ea8683fdf` |
+
+`SHA256SUMS.txt` lists both binaries for `sha256sum -c`. The dev-headers tarball
+(`include/` + `mkspecs/` from the verified cross-build prefix) is what the CI workflow uses
+to compile the NAPI bridge against the runtime tarball from
+[`qtbase-6.8.3-ohos-patches-v1`](https://github.com/tzhazuma/qt6-openharmony/releases/tag/qtbase-6.8.3-ohos-patches-v1).
+
+### What is in the HAP
+
+- `ets/modules.abc` — ArkTS page `Index.ets`: a full-screen
+  `XComponent({ type: SURFACE, libraryname: 'qtdemo' })` plus an ArkUI overlay bar
+  (Pause/Play, Add ball, Reset, Hue slider, Speed slider) wired to NAPI exports.
+  `EntryAbility` calls `qtdemo.start(filesDir)` on the ArkUI main thread and then pumps the
+  Qt event loop with a 16 ms `setInterval(() => qtdemo.pump())` (no blocking `exec()`).
+- `libs/arm64-v8a/`:
+  - `libqtdemo.so` (125,712 bytes) — NAPI bridge: stages `libqohos.so` under
+    `<filesDir>/qtplugins/platforms/`, sets `QT_QPA_PLATFORM=ohos` /
+    `QT_QPA_PLATFORM_PLUGIN_PATH`, `QCoreApplication::addLibraryPath()`, constructs
+    `QGuiApplication` with `-platform ohos`, calls `qt_ohos_attach_xcomponent()` with the
+    `OH_NativeXComponent` from the XComponent NAPI exports, and owns a `QWindow` subclass
+    with `QSurface::RasterSurface` + `QBackingStore`.
+  - `libQt6Core.so.6` (6,466,056) and `libQt6Gui.so.6` (8,153,416) — the cross-built Qt 6.8.3
+    libraries with SONAME names matching `DT_NEEDED` (identical to the
+    `qtbase-6.8.3-ohos-aarch64.tar.gz` assets).
+  - `libqohos.so` (117,512, stripped by hvigor) — the `ohos` QPA platform plugin from
+    `src/ohos-qpa/`.
+  - `libc++_shared.so` (1,262,104) — stock NDK STL, byte-identical to
+    `<NDK>/llvm/lib/aarch64-linux-ohos/libc++_shared.so`.
+
+### How it renders
+
+All UI is drawn by Qt: `QGuiApplication` → QPA plugin `ohos` → `QOhosXComponent`
+(surface/touch/mouse/key callbacks registered on the `OH_NativeXComponent`) →
+`QOhosWindow` (CPU-mapped `OHNativeWindowBuffer` via `OH_NativeWindow_NativeWindowRequestBuffer`
+/ `NativeWindowFlushBuffer`) → `QOhosBackingStore` + `QPainter`. The demo scene
+(`demo-app/entry/src/main/cpp/demo_scene.h`) paints gradients, a conical-gradient orb,
+animated `QPainterPath` sparklines, a physics ball field, antialiased text, a live FPS
+counter and Qt-drawn buttons/slider with `QPainter`; a 16 ms `QTimer` advances the scene and
+flushes it through the backing store while `qtdemo.pump()` drives Qt's event loop. Touch
+input arrives through the QPA plugin's XComponent callback → `QOhosIntegration::handleTouchEvent`
+→ Qt touch → synthesized mouse events → `DemoWindow` hit-testing; the ArkUI overlay calls
+`qtdemo.setHue()`, `setSpeed()`, `setPaused()`, `addBall()`, `reset()` to change the same
+scene state.
+
+**QtWidgets is not included.** The cross build was configured with `-no-widgets`, so this
+first HAP uses **QtCore + QtGui only** (`QGuiApplication` + `QWindow` + `QBackingStore` +
+`QPainter`). Widgets support would need a separate cross build with `-widgets`.
+
+### Building / signing the demo HAP
+
+- **CI**: `.github/workflows/build-qt-hap-demo.yml` (`workflow_dispatch`,
+  `permissions: contents: write`; optional `publish=true` input uploads the rebuilt HAP
+  and a refreshed `SHA256SUMS.txt` to the release). The workflow downloads
+  `qtbase-6.8.3-ohos-aarch64.tar.gz` from `qtbase-6.8.3-ohos-patches-v1` and
+  `qtbase-6.8.3-ohos-devheaders.tar.gz` from `qt6.8.3-ohos-demo-hap-v1`, sets up the public
+  OpenHarmony 5.0.0 SDK + command-line-tools (`scripts/setup_ohos_toolchain.py`), then runs
+  `scripts/build_demo_hap.sh` and `scripts/verify_demo_hap.py`.
+- **Locally** (WSL/Linux):
+
+  ```bash
+  export QT_OHOS_PREFIX=/path/to/ohos-install   # include/, mkspecs/, lib/, plugins/platforms/
+  export OHOS_SDK_ROOT=/path/to/ohos-sdk        # contains 12/{native,toolchains,ets,...}
+  export HVIGORW=/path/to/command-line-tools/bin/hvigorw
+  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+  bash scripts/build_demo_hap.sh                 # stages libs, builds libqtdemo.so, hvigorw assembleHap, signs
+  python3 scripts/verify_demo_hap.py --hap dist/qt-6.8.3-qpa-ohos-arm64.hap \
+      --ndk "$OHOS_SDK_ROOT/12/native" \
+      --jar "$OHOS_SDK_ROOT/12/toolchains/lib/hap-sign-tool.jar" --work build/verify
+  ```
+
+  `scripts/build_demo_hap.sh` copies `libQt6Core.so.6.8.3` → `libQt6Core.so.6`,
+  `libQt6Gui.so.6.8.3` → `libQt6Gui.so.6`, `plugins/platforms/libqohos.so` and the NDK
+  `libc++_shared.so` into `demo-app/entry/libs/arm64-v8a/`, cross-compiles
+  `demo-app/entry/src/main/cpp/napi_init.cpp` into `libqtdemo.so` with the NDK clang++
+  (Core + Gui headers, `-Wl,-rpath,$ORIGIN`), runs
+  `hvigorw assembleHap --mode module -p product=default -p buildMode=release`, and signs
+  offline with `scripts/ohos_sign.py` (`signing/` public materials + `hap-sign-tool.jar`).
+
+### Signing boundary
+
+The HAP is signed offline with the **public OpenHarmony debug signing materials**
+(`signing/OpenHarmony.p12`, the public root/sub CA and `UnsgnedReleasedProfileTemplate.json`;
+bundle `org.qtproject.qt6.ohos.demo`). That is suitable for **OpenHarmony developer / test
+devices** that trust the public OpenHarmony root CA. **Retail HarmonyOS NEXT devices require
+a developer profile and certificate issued through Huawei's AppGallery Connect flow**; this
+HAP is not signed for them and will not install on retail NEXT devices.
+
+### Verification status
+
+- **Verified** (on the asset downloaded back from the release URL, not just the local copy):
+  - Local sha256 == GitHub API asset `digest` == `SHA256SUMS.txt` entry:
+    `f8d5512631d0dd1c6e1694d6450c69099a9052b17ff6b49131333fb4767262e7` (16,383,765 bytes).
+  - `hap-sign-tool.jar verify-app` → `verify-app success`, `Digest verify result: true`
+    (SHA-256).
+  - `ets/modules.abc` present (13,204 bytes); `libs/arm64-v8a/` contains `libqtdemo.so`,
+    `libQt6Core.so.6`, `libQt6Gui.so.6`, `libqohos.so`, `libc++_shared.so` — all ELF64 AArch64.
+  - NEEDED closure: **0** unpackaged non-system `DT_NEEDED` entries; `scripts/verify_ohos_artifacts.py`
+    reports **0** unresolvable non-weak undefined symbols for all four Qt/demo libraries and
+    0 glibc-only symbols; `libc++_shared.so` is byte-identical to the stock NDK STL.
+- **Not tested on a physical device or emulator.** The XComponent surface hand-off, QPA
+  raster flush, event pumping and touch routing have been compile/link/package-verified
+  only; runtime behaviour on an OpenHarmony/HarmonyOS device has not been observed.
+
 ## Verification results
 
 See [docs/qt683-build-report.md](docs/qt683-build-report.md) for the latest CI numbers
